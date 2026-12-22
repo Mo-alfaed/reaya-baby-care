@@ -9,7 +9,8 @@ DEFAULT_BABIES = [
         "name": "لين",
         "birth_date": "2026-10-15",
         "weight": "5.4",
-        "vaccines": {"v1": True},
+        "vaccines": {},
+        "care_log": [],
     }
 ]
 

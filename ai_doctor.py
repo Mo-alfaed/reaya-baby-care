@@ -1,7 +1,10 @@
 import asyncio
+import base64
+from pathlib import Path
 from urllib.parse import quote
 
 import flet as ft
+import httpx
 
 from ai_cry import build_cry_analyzer
 from components import card, section_header
@@ -13,15 +16,40 @@ from local_media import (
 )
 
 
-def build_ai_and_scanner_view(page: ft.Page, baby_data: dict):
+def build_ai_and_scanner_view(
+    page: ft.Page,
+    baby_data: dict,
+    on_growth_click=None,
+):
+    ai_session = getattr(page, "_reaya_ai_session", None)
+    if ai_session is None:
+        ai_session = {"api_key": ""}
+        page._reaya_ai_session = ai_session
+
     chat_history = ft.Column(spacing=8, scroll="adaptive", height=260)
     user_input = ft.TextField(
         hint_text="اشرحي حالة طفلك هنا...",
         expand=True,
         bgcolor="white",
     )
+    api_key_input = ft.TextField(
+        label="مفتاح OpenAI API",
+        hint_text="يُستخدم لهذه الجلسة فقط",
+        password=True,
+        can_reveal_password=True,
+        expand=True,
+    )
     loading = ft.ProgressRing(width=16, height=16, stroke_width=2, visible=False)
     state_prompt = {"last": ""}
+    system_message = (
+        "أنت مساعد إرشادي لرعاية الرضع. أجب بالعربية المبسطة وبخطوات عملية. "
+        "لا تدّعِ تشخيصاً نهائياً ولا تصف أدوية أو جرعات. اذكر علامات الخطر التي "
+        "تستدعي رعاية عاجلة، ووضّح متى يلزم التواصل مع طبيب الأطفال. "
+        f"بيانات الطفل التي قدمتها الأم: الاسم {baby_data.get('name', '')}، "
+        f"الوزن {baby_data.get('weight', '')} كجم، "
+        f"تاريخ الميلاد {baby_data.get('birth_date', '')}."
+    )
+    api_history = [{"role": "system", "content": system_message}]
 
     def add_message(sender: str, text: str, is_user: bool = False):
         chat_history.controls.append(
@@ -85,6 +113,128 @@ def build_ai_and_scanner_view(page: ft.Page, baby_data: dict):
         page.show_dialog(ft.SnackBar(ft.Text(msg)))
         page.update()
 
+    def save_api_key(e=None):
+        key = (api_key_input.value or "").strip()
+        if not key:
+            snack("أدخلي مفتاح OpenAI API أولاً.")
+            return
+        ai_session["api_key"] = key
+        api_key_input.value = ""
+        snack("✅ تم تفعيل المفتاح في الذاكرة لهذه الجلسة فقط.")
+
+    def clear_api_key(e=None):
+        ai_session["api_key"] = ""
+        api_key_input.value = ""
+        snack("تم مسح مفتاح OpenAI من ذاكرة الجلسة.")
+
+    async def openai_request(payload: dict) -> str:
+        api_key = ai_session["api_key"]
+        if not api_key:
+            raise RuntimeError("أدخلي مفتاح OpenAI في قسم إعداد الدردشة المباشرة أولاً.")
+        async with httpx.AsyncClient(timeout=90) as client:
+            response = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=payload,
+            )
+        try:
+            data = response.json()
+        except ValueError as ex:
+            raise RuntimeError("تعذر قراءة استجابة خدمة OpenAI.") from ex
+        if response.is_error:
+            api_error = data.get("error") or {}
+            detail = api_error.get("message") if isinstance(api_error, dict) else None
+            raise RuntimeError(
+                f"رفضت خدمة OpenAI الطلب (HTTP {response.status_code})"
+                + (f": {detail}" if detail else ".")
+            )
+        try:
+            return data["choices"][0]["message"]["content"].strip()
+        except (KeyError, IndexError, AttributeError) as ex:
+            raise RuntimeError("لم تُرجع خدمة OpenAI إجابة نصية صالحة.") from ex
+
+    async def send_openai_message(e):
+        question = user_input.value.strip()
+        if not question:
+            snack("اكتبي سؤالاً أولاً.")
+            return
+        if not ai_session["api_key"]:
+            snack("أدخلي مفتاح OpenAI API في إعداد الدردشة المباشرة.")
+            return
+
+        user_input.value = ""
+        add_message("الأم", question, is_user=True)
+        state_prompt["last"] = question
+        direct_send_btn.disabled = True
+        loading.visible = True
+        page.update()
+        try:
+            reply = await openai_request(
+                {
+                    "model": "gpt-4o-mini",
+                    "messages": (
+                        api_history[:1]
+                        + api_history[1:][-10:]
+                        + [{"role": "user", "content": question}]
+                    ),
+                }
+            )
+            api_history.extend(
+                [
+                    {"role": "user", "content": question},
+                    {"role": "assistant", "content": reply},
+                ]
+            )
+            add_message("مساعد رعاية عبر OpenAI", reply, is_user=False)
+        except (httpx.HTTPError, RuntimeError) as ex:
+            print(f"[ai] OpenAI chat error: {ex}")
+            add_message("تعذر الاتصال", str(ex), is_user=False)
+        finally:
+            direct_send_btn.disabled = False
+            loading.visible = False
+            page.update()
+
+    async def analyze_cry_recording(path: str) -> str:
+        if not ai_session["api_key"]:
+            raise RuntimeError("أدخلي مفتاح OpenAI API في إعداد الدردشة المباشرة أولاً.")
+        try:
+            audio_data = await asyncio.to_thread(Path(path).read_bytes)
+        except OSError as ex:
+            raise RuntimeError("تعذر قراءة ملف التسجيل من الجهاز.") from ex
+
+        encoded_audio = base64.b64encode(audio_data).decode("ascii")
+        return await openai_request(
+            {
+                "model": "gpt-4o-audio-preview",
+                "modalities": ["text"],
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "استمع إلى تسجيل بكاء رضيع مدته 30 ثانية. قدّم ملاحظات "
+                            "إرشادية حذرة بالعربية عن خصائص الصوت، واذكر احتمالات عامة "
+                            "مثل الجوع أو الانزعاج فقط عند وجود مؤشرات مسموعة واضحة. "
+                            "لا تدّعِ دقة أو تشخيصاً طبياً، ولا تستنتج حالة صحية من "
+                            "الصوت وحده. اذكر أن السبب قد لا يمكن تحديده من التسجيل، "
+                            "وأضف علامات الخطر التي تستوجب تقييماً طبياً عاجلاً."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "input_audio",
+                                "input_audio": {
+                                    "data": encoded_audio,
+                                    "format": "wav",
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }
+        )
+
     async def send_any_ai(e):
         prompt = get_prompt_for_external()
         if not prompt:
@@ -111,52 +261,30 @@ def build_ai_and_scanner_view(page: ft.Page, baby_data: dict):
         if not ok:
             snack("⚠️ تعذر فتح التطبيق أو المتصفح. تم نسخ السؤال.")
 
-    scan_result = ft.Text(
-        "اضغطي لبدء المسح الذكي وتقدير الطول والوزن المثالي والاحتياج اليومي.",
-        size=13,
-        color="grey",
-    )
-
-    async def run_camera_scan(e):
-        try:
-            scan_btn.disabled = True
-            scan_result.value = "📸 جاري فتح الكاميرا ومسح أبعاد الطفل..."
-            scan_result.color = "#00838F"
-            page.update()
-            await asyncio.sleep(2)
-            w = float(baby_data.get("weight", 5.5))
-            ideal_w = round(w + 0.3, 1)
-            est_length = round(50 + (w * 2.5), 1)
-            daily_milk = int(w * 150)
-            scan_result.value = (
-                f"✅ تم تحليل المسح بنجاح!\n"
-                f"• الطول التقديري: {est_length} سم\n"
-                f"• الوزن الحالي: {w} كجم | المثالي: {ideal_w} كجم\n"
-                f"• الاحتياج اليومي: {daily_milk} مل."
-            )
-            scan_result.color = "#004D40"
-        except Exception as ex:
-            print(f"[scan] error: {ex}")
-            scan_result.value = "⚠️ تعذر إكمال المسح."
-            scan_result.color = "red"
-        finally:
-            scan_btn.disabled = False
-            page.update()
-
-    scan_btn = ft.Button(
-        "بدء المسح الذكي بالكاميرا",
-        icon=ft.Icons.DOCUMENT_SCANNER,
-        bgcolor="#00838F",
-        color="white",
-        on_click=run_camera_scan,
-    )
-
-    scanner_card = card(
+    growth_card = card(
         ft.Column(
             [
-                section_header(ft.Icons.CAMERA_ALT, "الماسح الضوئي للنمو", color="#00838F"),
-                scan_result,
-                scan_btn,
+                section_header(
+                    ft.Icons.SHOW_CHART,
+                    "قياسات النمو",
+                    "لا يتوفر مسح كاميرا أو تقدير طبي آلي في التطبيق.",
+                    color="#00838F",
+                ),
+                ft.Text(
+                    "سجّلي الوزن أو الطول الذي قيس فعليًا في سجل الرعاية اليومي. "
+                    "يُفسّر الطبيب القياسات حسب العمر ومسار النمو؛ لا تكفي قراءة واحدة "
+                    "لتقييم صحة الطفل.",
+                    size=12,
+                    color="#37474F",
+                ),
+                ft.Button(
+                    "الانتقال إلى سجل الرعاية",
+                    icon=ft.Icons.EVENT_NOTE,
+                    bgcolor="#00838F",
+                    color="white",
+                    on_click=on_growth_click,
+                    disabled=on_growth_click is None,
+                ),
             ],
             spacing=8,
         ),
@@ -164,13 +292,62 @@ def build_ai_and_scanner_view(page: ft.Page, baby_data: dict):
         border_color="#4DD0E1",
     )
 
+    api_key_panel = card(
+        ft.Column(
+            [
+                section_header(
+                    ft.Icons.LOCK_OUTLINE,
+                    "إعداد الدردشة المباشرة",
+                    "المفتاح يبقى في ذاكرة التطبيق لهذه الجلسة ولا يُحفظ في الملفات",
+                    color="#6A1B9A",
+                ),
+                ft.Text(
+                    "تُرسل الأسئلة وبيانات الطفل التي يتضمنها السياق، وكذلك تسجيل البكاء "
+                    "بعد الموافقة، إلى OpenAI. قد تُطبق رسوم على حسابك.",
+                    size=11,
+                    color="#5E35B1",
+                ),
+                ft.Row(
+                    [
+                        api_key_input,
+                        ft.Button(
+                            "تفعيل",
+                            icon=ft.Icons.LOCK,
+                            on_click=save_api_key,
+                            bgcolor="#6A1B9A",
+                            color="white",
+                        ),
+                        ft.IconButton(
+                            icon=ft.Icons.DELETE_OUTLINE,
+                            tooltip="مسح المفتاح",
+                            on_click=clear_api_key,
+                        ),
+                    ],
+                    wrap=True,
+                ),
+            ],
+            spacing=8,
+        ),
+        bgcolor="#F3E5F5",
+        border_color="#CE93D8",
+    )
+
+    direct_send_btn = ft.IconButton(
+        icon=ft.Icons.AUTO_AWESOME,
+        icon_color="white",
+        bgcolor="#6A1B9A",
+        tooltip="إرسال إلى الدردشة المباشرة مع OpenAI",
+        on_click=send_openai_message,
+    )
+    user_input.on_submit = send_openai_message
+
     ai_chat_card = card(
         ft.Column(
             [
                 section_header(
                     ft.Icons.MEDICAL_SERVICES,
                     "المساعد الذكي",
-                    "إرشاد محلي + إرسال إلى تطبيقات الذكاء الاصطناعي",
+                    "دردشة مباشرة مع OpenAI أو إرشاد محلي",
                 ),
                 chat_history,
                 ft.Row(
@@ -181,8 +358,9 @@ def build_ai_and_scanner_view(page: ft.Page, baby_data: dict):
                             icon=ft.Icons.SEND,
                             icon_color="teal",
                             on_click=ask_local,
-                            tooltip="إرشاد محلي",
+                            tooltip="إرشاد محلي دون اتصال",
                         ),
+                        direct_send_btn,
                     ]
                 ),
             ],
@@ -258,10 +436,11 @@ def build_ai_and_scanner_view(page: ft.Page, baby_data: dict):
 
     return ft.Column(
         [
-            build_cry_analyzer(page),
+            build_cry_analyzer(page, analyze_cry_recording),
+            api_key_panel,
             ai_chat_card,
             external_panel,
-            scanner_card,
+            growth_card,
         ],
         spacing=12,
     )

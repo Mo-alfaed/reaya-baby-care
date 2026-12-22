@@ -1,17 +1,19 @@
+import math
 import os
 from datetime import datetime
 
 import flet as ft
 
-from components import card, pill, quick_action, section_header
+from components import card, quick_action, section_header
 from daily_tips import get_daily_tip
-from local_media import get_media_dirs
+from local_media import get_media_dirs, open_url
+from care_tracking import build_care_tracking_view
 from medical_records import MOTHER_NUTRITION, VACCINES_LIST, build_vaccines_view
 from media_library import build_library_tab
 from ai_doctor import build_ai_and_scanner_view
 from storage import get_data_file_path, load_babies, save_babies
 
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.2.0"
 
 
 def calculate_age_str(birth_str: str) -> str:
@@ -46,10 +48,11 @@ def main(page: ft.Page):
 
     def open_baby_form(is_edit: bool = False, idx=None):
         target_idx = state["active_index"] if idx is None else idx
+        today = datetime.now().strftime("%Y-%m-%d")
         current = (
             state["babies"][target_idx]
             if is_edit
-            else {"name": "", "birth_date": "2026-12-01", "weight": "3.5"}
+            else {"name": "", "birth_date": today, "weight": ""}
         )
         name_in = ft.TextField(label="اسم المولود/ـة", value=current["name"], border_radius=12)
         date_in = ft.TextField(
@@ -60,23 +63,49 @@ def main(page: ft.Page):
         )
 
         def save_action(e):
-            if not name_in.value.strip():
+            name = (name_in.value or "").strip()
+            birth_date = (date_in.value or "").strip()
+            weight = (weight_in.value or "").strip()
+            if not name:
+                page.show_dialog(ft.SnackBar(ft.Text("أدخلي اسم الطفل أولاً.")))
+                return
+            try:
+                parsed_birth_date = datetime.strptime(birth_date, "%Y-%m-%d").date()
+            except ValueError:
+                page.show_dialog(
+                    ft.SnackBar(ft.Text("أدخلي تاريخ الميلاد بصيغة YYYY-MM-DD."))
+                )
+                return
+            if parsed_birth_date > datetime.now().date():
+                page.show_dialog(
+                    ft.SnackBar(ft.Text("تاريخ الميلاد لا يمكن أن يكون في المستقبل."))
+                )
+                return
+            try:
+                weight_value = float(weight)
+                if not math.isfinite(weight_value) or weight_value <= 0:
+                    raise ValueError
+            except ValueError:
+                page.show_dialog(
+                    ft.SnackBar(ft.Text("أدخلي وزنًا صحيحًا أكبر من صفر بالكيلوجرام."))
+                )
                 return
             if is_edit:
                 state["babies"][target_idx].update(
                     {
-                        "name": name_in.value.strip(),
-                        "birth_date": date_in.value.strip(),
-                        "weight": weight_in.value.strip(),
+                        "name": name,
+                        "birth_date": birth_date,
+                        "weight": str(weight_value),
                     }
                 )
             else:
                 new_baby = {
                     "id": f"b_{len(state['babies']) + 1}_{int(datetime.now().timestamp())}",
-                    "name": name_in.value.strip(),
-                    "birth_date": date_in.value.strip(),
-                    "weight": weight_in.value.strip(),
-                    "vaccines": {"v1": True},
+                    "name": name,
+                    "birth_date": birth_date,
+                    "weight": str(weight_value),
+                    "vaccines": {},
+                    "care_log": [],
                 }
                 state["babies"].append(new_baby)
                 state["active_index"] = len(state["babies"]) - 1
@@ -150,12 +179,24 @@ def main(page: ft.Page):
         page.show_dialog(dialog)
 
     def show_about_dialog(e=None):
-        update_status = ft.Text(f"الإصدار الحالي: {APP_VERSION}", size=13, color="grey")
+        update_status = ft.Text(
+            "نزّلي APK من أحدث تشغيل ناجح لسير عمل GitHub Actions، "
+            "ثم ثبّتيه من مجلد التنزيلات.",
+            size=12,
+            color="grey",
+        )
 
-        def check_updates(e):
-            update_status.value = "🎉 أنتِ تستخدمين أحدث إصدار!"
-            update_status.color = "teal"
-            page.update()
+        async def open_builds(e):
+            ok = await open_url(
+                page,
+                "https://github.com/Mo-alfaed/reaya-baby-care/actions/workflows/build-apk.yml",
+            )
+            if not ok:
+                update_status.value = (
+                    "تعذر فتح صفحة التنزيل. افتحي مستودع reaya-baby-care "
+                    "على GitHub ثم Actions > Build Reaya Android APK."
+                )
+                page.update()
 
         dialog = ft.AlertDialog(
             title=ft.Row(
@@ -173,7 +214,8 @@ def main(page: ft.Page):
                         color="teal",
                     ),
                     ft.Text(
-                        "منصة طبية وتطويرية متكاملة لتكون رفيقة الأم في رحلة الأمومة.",
+                        "مساعد محلي لتسجيل رعاية الطفل والوصول إلى الإرشادات "
+                        "والتطبيقات الخارجية. لا يغني عن الطبيب.",
                         size=13,
                         color="black",
                     ),
@@ -187,9 +229,9 @@ def main(page: ft.Page):
                     ft.Divider(),
                     update_status,
                     ft.Button(
-                        "التحقق من التحديثات",
-                        icon=ft.Icons.SYSTEM_UPDATE,
-                        on_click=check_updates,
+                        "فتح صفحة تنزيل APK",
+                        icon=ft.Icons.DOWNLOAD,
+                        on_click=open_builds,
                         bgcolor="teal",
                         color="white",
                     ),
@@ -280,7 +322,7 @@ def main(page: ft.Page):
                                         f"العمر: {age_str}", color="#E0F2F1", size=13
                                     ),
                                     ft.Text(
-                                        f"الوزن: {baby['weight']} كجم • الحالة: ممتازة ✨",
+                                        f"الوزن المسجّل: {baby['weight']} كجم",
                                         color="#B2DFDB",
                                         size=13,
                                         weight="bold",
@@ -357,6 +399,7 @@ def main(page: ft.Page):
                     ],
                     spacing=12,
                 ),
+                build_care_tracking_view(page, baby, on_save=persist),
                 ft.Row(
                     [
                         quick_action(
@@ -541,7 +584,11 @@ def main(page: ft.Page):
                 body_container.content = ft.Column(
                     [
                         build_baby_switcher(),
-                        build_ai_and_scanner_view(page, baby),
+                        build_ai_and_scanner_view(
+                            page,
+                            baby,
+                            on_growth_click=lambda e: go_to_tab(0),
+                        ),
                     ],
                     scroll="adaptive",
                     spacing=12,
@@ -553,8 +600,13 @@ def main(page: ft.Page):
                         section_header(
                             ft.Icons.VACCINES,
                             f"سجل التطعيمات التفاعلي — {baby['name']}",
+                            "جدول إرشادي قد يختلف حسب الدولة؛ اعتمدي بطاقة التطعيمات الوطنية وطبيب الأطفال.",
                         ),
-                        build_vaccines_view(page, baby["vaccines"], on_save=persist),
+                        build_vaccines_view(
+                            page,
+                            baby.setdefault("vaccines", {}),
+                            on_save=persist,
+                        ),
                     ],
                     scroll="adaptive",
                     spacing=12,
