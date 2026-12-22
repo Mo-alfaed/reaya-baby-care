@@ -1,0 +1,30 @@
+[project]
+name = "reaya"
+version = "3.0.0"
+description = "رعاية - مساعد الأم وطبيب الأطفال"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "flet>=1.0.0",
+    "flet-audio>=0.1.0",
+    "httpx>=0.27.0",
+]
+
+[tool.flet]
+org = "com.reaya"
+product = "Reaya"
+company = "Reaya Team"
+copyright = "Copyright (C) 2026 Reaya Team"
+
+[tool.flet.app]
+path = "."
+assets_dir = "assets"
+
+[tool.flet.android.permission]
+"android.permission.CAMERA" = true
+"android.permission.RECORD_AUDIO" = true
+"android.permission.MODIFY_AUDIO_SETTINGS" = true
+"android.permission.INTERNET" = true
+
+[tool.flet.android]
+package_name = "com.reaya.babycare"
+min_sdk_version = 23
