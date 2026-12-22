@@ -27,4 +27,4 @@ assets_dir = "assets"
 
 [tool.flet.android]
 package_name = "com.reaya.babycare"
-min_sdk_version = 23
+min_sdk_version = 24
