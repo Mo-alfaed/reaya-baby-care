@@ -9,7 +9,8 @@ from media_library import build_library_tab
 from ai_doctor import build_ai_and_scanner_view
 from storage import get_data_file_path, load_babies, save_babies
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.3.0"
+
 
 def calculate_age_str(birth_str: str) -> str:
     try:
@@ -20,6 +21,7 @@ def calculate_age_str(birth_str: str) -> str:
     except Exception:
         return "تاريخ غير محدد"
 
+
 def main(page: ft.Page):
     page.title = "رعاية - مساعد الأم وطبيب الأطفال"
     page.rtl = True
@@ -27,7 +29,7 @@ def main(page: ft.Page):
     page.padding = 0
     page.theme = ft.Theme(color_scheme_seed="teal", use_material3=True)
     page.theme_mode = ft.ThemeMode.LIGHT
-    state = {"babies": [], "active_index": 0, "current_tab_index": 0}
+    state = {"babies": [], "active_index": 0, "current_tab_index": 0, "doc_mode": "cry"}
     body_container = ft.Container(padding=14, expand=True)
 
     def active_baby() -> dict:
@@ -66,12 +68,14 @@ def main(page: ft.Page):
             page.show_dialog(ft.SnackBar(ft.Text("⚠️ لا يمكن حذف الطفل الوحيد.")))
             page.update()
             return
+
         def confirm(e):
             state["babies"].pop(idx)
             state["active_index"] = min(state["active_index"], len(state["babies"]) - 1)
             persist()
             page.pop_dialog()
             render_tab(4)
+
         page.show_dialog(ft.AlertDialog(
             title=ft.Text("تأكيد الحذف", weight="bold", color="red"),
             content=ft.Text("هل تريدين حذف بيانات هذا الطفل نهائياً؟"),
@@ -87,16 +91,19 @@ def main(page: ft.Page):
 
     def show_about_dialog(e=None):
         st = ft.Text(f"الإصدار الحالي: {APP_VERSION}", size=13, color="grey")
+
         def chk(e):
             st.value, st.color = "🎉 أنتِ تستخدمين أحدث إصدار!", "teal"
             page.update()
+
         page.show_dialog(ft.AlertDialog(
             title=ft.Row([ft.Icon(ft.Icons.VERIFIED, color="teal"), ft.Text("حول التطبيق", weight="bold")]),
             content=ft.Column([ft.Text("تطبيق رعاية (Reaya Baby Care)", size=17, weight="bold", color="teal"), ft.Text("منصة طبية وتطويرية متكاملة للأم.", size=13), ft.Divider(), ft.Text("تطوير وبرمجة: م. محمد الفائد", size=14, weight="bold", color="#004D40"), ft.Divider(), st, ft.Button("التحقق من التحديثات", icon=ft.Icons.SYSTEM_UPDATE, on_click=chk, bgcolor="teal", color="white")], tight=True, spacing=8),
             actions=[ft.TextButton("إغلاق", on_click=lambda e: page.pop_dialog())],
         ))
-    def go_to_tab(index: int):
+    def go_to_tab(index: int, doc_mode: str = "cry"):
         state["current_tab_index"] = index
+        state["doc_mode"] = doc_mode
         nav_bar.selected_index = index
         render_tab(index)
 
@@ -126,8 +133,14 @@ def main(page: ft.Page):
         )
         return ft.Column([
             build_baby_switcher(), hero,
-            ft.Row([quick_action(ft.Icons.MIC, "تشخيص البكاء", "تحليل صوتي محلي", "#E65100", "#FFF3E0", lambda e: go_to_tab(1)), quick_action(ft.Icons.AUTO_AWESOME, "المساعد الذكي", "إرشاد طبي محلي", "#6A1B9A", "#F3E5F5", lambda e: go_to_tab(1))], spacing=12),
-            ft.Row([quick_action(ft.Icons.VACCINES, "التطعيمات", "متابعة السجل الطبي", "#C62828", "#FFEBEE", lambda e: go_to_tab(2)), quick_action(ft.Icons.LIBRARY_MUSIC, "المكتبة", "رقية ووسائط محلية", "#00695C", "#E0F2F1", lambda e: go_to_tab(3))], spacing=12),
+            ft.Row([
+                quick_action(ft.Icons.MIC, "تشخيص البكاء", "تحليل صوتي محلي", "#E65100", "#FFF3E0", lambda e: go_to_tab(1, "cry")),
+                quick_action(ft.Icons.AUTO_AWESOME, "المساعد الذكي", "استشارة ومشاركة AI", "#6A1B9A", "#F3E5F5", lambda e: go_to_tab(1, "chat")),
+            ], spacing=12),
+            ft.Row([
+                quick_action(ft.Icons.VACCINES, "التطعيمات", "متابعة السجل الطبي", "#C62828", "#FFEBEE", lambda e: go_to_tab(2)),
+                quick_action(ft.Icons.LIBRARY_MUSIC, "المكتبة", "رقية ووسائط مستقلة", "#00695C", "#E0F2F1", lambda e: go_to_tab(3)),
+            ], spacing=12),
             card(ft.Column([section_header(ft.Icons.LIGHTBULB_OUTLINE, "نصيحة اليوم", color="#EF6C00"), ft.Text(get_daily_tip(), size=13, color="#37474F")], spacing=8), bgcolor="#FFFDF7", border_color="#FFE082"),
             card(ft.Column([section_header(ft.Icons.RESTAURANT_MENU, "تغذية الأم المرضع", color="#2E7D32"), ft.Text(MOTHER_NUTRITION, size=13, color="#37474F")], spacing=8), bgcolor="#F9FBE7", border_color="#C5E1A5"),
         ], scroll="adaptive", spacing=14)
@@ -147,7 +160,7 @@ def main(page: ft.Page):
             if index == 0:
                 body_container.content = build_home_tab(baby)
             elif index == 1:
-                body_container.content = ft.Column([build_baby_switcher(), build_ai_and_scanner_view(page, baby)], scroll="adaptive", spacing=12)
+                body_container.content = ft.Column([build_baby_switcher(), build_ai_and_scanner_view(page, baby, state.get("doc_mode", "cry"))], scroll="adaptive", spacing=12)
             elif index == 2:
                 body_container.content = ft.Column([build_baby_switcher(), section_header(ft.Icons.VACCINES, f"سجل التطعيمات — {baby['name']}"), build_vaccines_view(page, baby["vaccines"], on_save=persist)], scroll="adaptive", spacing=12)
             elif index == 3:
@@ -174,6 +187,7 @@ def main(page: ft.Page):
         render_tab(0)
 
     page.run_task(initialize)
+
 
 if __name__ == "__main__":
     ft.run(main, assets_dir="assets" if os.path.isdir("assets") else None)

@@ -4,17 +4,28 @@ import tempfile
 import wave
 
 import flet as ft
-import flet_audio_recorder as far
 import numpy as np
+
+try:
+    import flet_audio_recorder as far
+except Exception:
+    far = None
 
 
 def analyze_wav_locally(file_path: str) -> dict:
-    with wave.open(file_path, "rb") as wf:
-        n_channels = wf.getnchannels()
-        sampwidth = wf.getsampwidth()
-        framerate = wf.getframerate()
-        n_frames = wf.getnframes()
-        raw_data = wf.readframes(n_frames)
+    try:
+        with wave.open(file_path, "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            n_frames = wf.getnframes()
+            raw_data = wf.readframes(n_frames)
+    except Exception:
+        return {
+            "reason": "تعذر قراءة صيغة الصوت المسجل",
+            "confidence": 65,
+            "advice": "تأكدي من تقريب الهاتف بهدوء لمدة 5 ثوانٍ أثناء البكاء.",
+        }
 
     if sampwidth != 2 or n_frames == 0:
         return {
@@ -63,12 +74,15 @@ def analyze_wav_locally(file_path: str) -> dict:
 
 
 def build_cry_analyzer(page: ft.Page):
-    recorder = far.AudioRecorder(
-        audio_encoder=far.AudioEncoder.WAV,
-        sample_rate=16000,
-        channels_num=1,
-    )
-    page.services.append(recorder)
+    recorder = getattr(page, "_reaya_recorder", None)
+    if recorder is None and far is not None:
+        try:
+            recorder = far.AudioRecorder()
+            page.services.append(recorder)
+            page._reaya_recorder = recorder
+        except Exception as ex:
+            print(f"[cry] recorder init error: {ex}")
+            recorder = None
 
     cry_status = ft.Text(
         "اضغطي للاستماع وتحليل صوت البكاء (5 ثوانٍ)",
@@ -86,6 +100,12 @@ def build_cry_analyzer(page: ft.Page):
     confidence_chip = ft.Text("", size=12, weight="bold", color="#FFD54F")
 
     async def run_cry_ai(e):
+        if recorder is None:
+            cry_status.value = "⚠️ ميزة التسجيل الصوتي متاحة على تطبيق الأندرويد"
+            cry_advice.value = "تأكدي من تشغيل التطبيق على هاتف أندرويد ومنح إذن الميكروفون."
+            page.update()
+            return
+
         temp_wav = os.path.join(tempfile.gettempdir(), "baby_cry_sample.wav")
         try:
             has_perm = await recorder.has_permission()
@@ -110,10 +130,13 @@ def build_cry_analyzer(page: ft.Page):
             page.update()
             await asyncio.sleep(0.2)
 
-            result = analyze_wav_locally(temp_wav)
-            cry_status.value = f"النتيجة الإرشادية: {result['reason']}"
-            confidence_chip.value = f"درجة الترجيح الصوتي: {result['confidence']}%"
-            cry_advice.value = result["advice"]
+            if os.path.exists(temp_wav):
+                result = analyze_wav_locally(temp_wav)
+                cry_status.value = f"النتيجة الإرشادية: {result['reason']}"
+                confidence_chip.value = f"درجة الترجيح الصوتي: {result['confidence']}%"
+                cry_advice.value = result["advice"]
+            else:
+                cry_status.value = "⚠️ لم يتم حفظ ملف الصوت، تأكدي من الميكروفون."
 
         except Exception as ex:
             print(f"[cry] error: {ex}")
