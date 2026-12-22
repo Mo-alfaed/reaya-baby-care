@@ -4,8 +4,8 @@ version = "3.0.0"
 description = "رعاية - مساعد الأم وطبيب الأطفال"
 requires-python = ">=3.10,<3.14"
 dependencies = [
-    "flet>=1.0.0",
-    "flet-audio>=0.1.0",
+    "flet==1.1.4",
+    "flet-audio==1.1.4",
     "httpx>=0.27.0",
 ]
 
