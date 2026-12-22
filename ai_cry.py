@@ -1,67 +1,132 @@
 import asyncio
-import random
+import os
+import tempfile
+import wave
+
 import flet as ft
+import flet_audio_recorder as far
+import numpy as np
 
 
-CRY_CASES = [
-    {
-        "reason": "مغص / غازات",
-        "confidence": 86,
-        "advice": "دلكي بطنه بحركة دائرية مع عقارب الساعة، ومارسي تمرين الدراجة بساقيه، واجشئيه جيداً بعد الرضاعة.",
-    },
-    {
-        "reason": "جوع / حاجة للرضاعة",
-        "confidence": 78,
-        "advice": "جربي إرضاعه في وضعية مريحة، وتأكدي من الالتصاق الصحيح، وراقبي علامات الشبع.",
-    },
-    {
-        "reason": "إرهاق / حاجة للنوم",
-        "confidence": 74,
-        "advice": "أطفئي الضوء والأصوات، هزيه بلطف، ولفيه بشكل آمن مع مراقبة التنفس.",
-    },
-]
+def analyze_wav_locally(file_path: str) -> dict:
+    with wave.open(file_path, "rb") as wf:
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        n_frames = wf.getnframes()
+        raw_data = wf.readframes(n_frames)
+
+    if sampwidth != 2 or n_frames == 0:
+        return {
+            "reason": "تعذر قراءة التردد بدقة",
+            "confidence": 65,
+            "advice": "تأكدي من تقريب الهاتف بهدوء لمدة 5 ثوانٍ أثناء البكاء.",
+        }
+
+    samples = np.frombuffer(raw_data, dtype=np.int16)
+    if n_channels > 1:
+        samples = samples[::n_channels]
+
+    samples_float = samples.astype(np.float32) / 32768.0
+    rms = float(np.sqrt(np.mean(samples_float**2)))
+
+    if rms < 0.015:
+        return {
+            "reason": "الصوت منخفض جداً / هدوء",
+            "confidence": 92,
+            "advice": "لم يتم التقاط صوت بكاء واضح. قربي الهاتف لمسافة 30 سم وأعيدي المحاولة.",
+        }
+
+    fft_spectrum = np.abs(np.fft.rfft(samples_float))
+    freqs = np.fft.rfftfreq(len(samples_float), d=1.0 / framerate)
+    valid_mask = (freqs >= 250) & (freqs <= 1200)
+    dominant_freq = float(freqs[valid_mask][np.argmax(fft_spectrum[valid_mask])])
+
+    if dominant_freq > 580 and rms > 0.08:
+        return {
+            "reason": "مغص / غازات أو انزعاج حاد",
+            "confidence": 85,
+            "advice": "التردد مرتفع وحاد؛ دلكي بطنه بحركة دائرية مع عقارب الساعة، ومارسي تمرين الدراجة بساقيه.",
+        }
+    elif dominant_freq >= 420:
+        return {
+            "reason": "جوع / حاجة للرضاعة",
+            "confidence": 82,
+            "advice": "النبرة متوسطة ومنتظمة؛ جربي إرضاعه في وضعية مريحة وراقبي علامات الشبع.",
+        }
+    else:
+        return {
+            "reason": "إرهاق / حاجة للنوم",
+            "confidence": 79,
+            "advice": "النبرة منخفضة ورتيبة؛ خففي الإضاءة والضوضاء وهزيه بلطف ليساعده ذلك على النوم.",
+        }
 
 
 def build_cry_analyzer(page: ft.Page):
+    recorder = far.AudioRecorder(
+        audio_encoder=far.AudioEncoder.WAV,
+        sample_rate=16000,
+        channels_num=1,
+    )
+    page.services.append(recorder)
+
     cry_status = ft.Text(
-        "اضغطي للاستماع وتحليل سبب البكاء",
+        "اضغطي للاستماع وتحليل صوت البكاء (5 ثوانٍ)",
         size=15,
         weight="bold",
         color="white",
         text_align="center",
     )
     cry_advice = ft.Text(
-        "ضعي الهاتف على بُعد 30 سم من الطفل",
+        "ضعي الهاتف على بُعد 30 سم من الطفل في مكان هادئ",
         size=12,
         color="#E0F2F1",
         text_align="center",
     )
-    confidence_chip = ft.Text("", size=12, weight="bold", color="white")
+    confidence_chip = ft.Text("", size=12, weight="bold", color="#FFD54F")
 
     async def run_cry_ai(e):
+        temp_wav = os.path.join(tempfile.gettempdir(), "baby_cry_sample.wav")
         try:
+            has_perm = await recorder.has_permission()
+            if not has_perm:
+                cry_status.value = "⚠️ يرجى السماح بصلاحية الميكروفون أولاً"
+                page.update()
+                return
+
             mic_btn.disabled = True
             mic_btn.icon = ft.Icons.GRAPHIC_EQ
             mic_btn.icon_color = "orange"
-            cry_status.value = "جاري تحليل الترددات الصوتية..."
-            cry_advice.value = "لحظات من فضلك..."
+            cry_status.value = "🎙️ جاري تسجيل صوت الطفل (5 ثوانٍ)..."
+            cry_advice.value = "حافظي على هدوء المكان..."
             confidence_chip.value = ""
             page.update()
 
-            await asyncio.sleep(2.2)
+            await recorder.start_recording(output_path=temp_wav)
+            await asyncio.sleep(5)
+            await recorder.stop_recording()
 
-            case = random.choice(CRY_CASES)
+            cry_status.value = "⚙️ جاري تحليل الترددات الصوتية محلياً..."
+            page.update()
+            await asyncio.sleep(0.2)
+
+            result = analyze_wav_locally(temp_wav)
+            cry_status.value = f"النتيجة الإرشادية: {result['reason']}"
+            confidence_chip.value = f"درجة الترجيح الصوتي: {result['confidence']}%"
+            cry_advice.value = result["advice"]
+
+        except Exception as ex:
+            print(f"[cry] error: {ex}")
+            cry_status.value = "⚠️ تعذر التسجيل، تأكدي من منح إذن الميكروفون"
+        finally:
             mic_btn.disabled = False
             mic_btn.icon = ft.Icons.MIC
             mic_btn.icon_color = "teal"
-            cry_status.value = f"النتيجة الإرشادية: {case['reason']}"
-            confidence_chip.value = f"درجة ترجيح: {case['confidence']}%"
-            cry_advice.value = case["advice"]
-        except Exception as ex:
-            print(f"[cry] error: {ex}")
-            mic_btn.disabled = False
-            cry_status.value = "⚠️ تعذر التحليل، حاولي مرة أخرى"
-        finally:
+            if os.path.exists(temp_wav):
+                try:
+                    os.remove(temp_wav)
+                except Exception:
+                    pass
             page.update()
 
     mic_btn = ft.IconButton(
@@ -73,9 +138,9 @@ def build_cry_analyzer(page: ft.Page):
     )
 
     return ft.Container(
-        gradient=ft.LinearGradient(colors=["#00796B", "#26A69A"]),
+        gradient=ft.LinearGradient(colors=["#00695C", "#26A69A"]),
         padding=18,
-        border_radius=18,
+        border_radius=20,
         content=ft.Column(
             horizontal_alignment="center",
             spacing=8,
@@ -83,7 +148,7 @@ def build_cry_analyzer(page: ft.Page):
                 ft.Row(
                     [
                         ft.Icon(ft.Icons.MIC, color="white"),
-                        ft.Text("تشخيص بكاء المولود", size=19, weight="bold", color="white"),
+                        ft.Text("تشخيص بكاء المولود (محلي)", size=18, weight="bold", color="white"),
                     ],
                     alignment=ft.MainAxisAlignment.CENTER,
                 ),
@@ -92,7 +157,7 @@ def build_cry_analyzer(page: ft.Page):
                 confidence_chip,
                 cry_advice,
                 ft.Text(
-                    "⚠️ تحليل إرشادي وليس تشخيصاً طبياً نهائياً.",
+                    "⚠️ تحليل صوتي إرشادي محلي ولا يُعد تشخيصاً طبياً نهائياً.",
                     size=10,
                     color="#E0F2F1",
                     text_align="center",
