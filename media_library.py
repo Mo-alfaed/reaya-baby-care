@@ -1,3 +1,5 @@
+import os
+import shutil
 from pathlib import Path
 import flet as ft
 
@@ -6,13 +8,10 @@ from local_media import (
     AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS,
     copy_from_picker, get_audio_player, get_import_dir, open_url, scan_files,
 )
-from ruqyah_audio import build_ruqyah_section
-
 
 def fmt_ms(ms: int) -> str:
     sec = max(0, int(ms or 0) // 1000)
     return f"{sec // 60:02d}:{sec % 60:02d}"
-
 
 def build_audio_player_bar(page: ft.Page, player):
     track_title = ft.Text("لم يتم اختيار مقطع صوتي", size=13, weight="bold", color="#004D40")
@@ -101,12 +100,46 @@ def build_category_section(page: ft.Page, category: str):
     player_bar, track_title, p_state, pause_btn = build_audio_player_bar(page, player)
     player_bar.visible = (category == "audio")
 
+    def export_to_downloads(src_path: str, filename: str):
+        try:
+            out_dir = "/storage/emulated/0/Download/ReayaExport" if os.name != "nt" else os.path.join(os.path.expanduser("~"), "Downloads", "ReayaExport")
+            os.makedirs(out_dir, exist_ok=True)
+            dest = os.path.join(out_dir, filename)
+            shutil.copy2(src_path, dest)
+            status.value = f"✅ تم التصدير إلى: {dest}"
+        except Exception as ex:
+            status.value = f"⚠️ تعذر التصدير: {ex}"
+        page.update()
+
+    def confirm_delete_file(file_path: str, filename: str):
+        async def do_delete(e):
+            try:
+                if category == "audio":
+                    await player.release()
+                if os.path.exists(file_path):
+                    os.remove(file_path)
+                status.value = f"🗑️ تم حذف الملف: {filename}"
+            except Exception as ex:
+                status.value = f"⚠️ تعذر الحذف: {ex}"
+            page.pop_dialog()
+            refresh()
+            page.update()
+
+        page.show_dialog(ft.AlertDialog(
+            title=ft.Text("تأكيد الحذف", weight="bold", color="red"),
+            content=ft.Text(f"هل تريدين حذف '{filename}' نهائياً؟"),
+            actions=[
+                ft.TextButton("إلغاء", on_click=lambda e: page.pop_dialog()),
+                ft.Button("حذف", bgcolor="red", color="white", on_click=do_delete),
+            ],
+        ))
+
     def refresh():
         list_col.controls.clear()
         if category == "audio":
             items = scan_files(AUDIO_EXTS)
             if not items:
-                list_col.controls.append(card(ft.Text("لا توجد ملفات صوتية محلية.", size=12, color="grey"), padding=12))
+                list_col.controls.append(card(ft.Text("لا توجد ملفات صوتية. اضغطي 'إضافة ملفات' بالأسفل.", size=12, color="grey"), padding=12))
             for name, path in items:
                 async def play_item(e, p=path, n=name):
                     try:
@@ -120,26 +153,44 @@ def build_category_section(page: ft.Page, category: str):
                         status.value = f"⚠️ تعذر التشغيل: {ex}"
                         page.update()
 
-                list_col.controls.append(card(ft.Row([ft.Icon(ft.Icons.AUDIOTRACK, color="teal"), ft.Text(name, size=13, expand=True, weight="bold"), ft.IconButton(icon=ft.Icons.PLAY_CIRCLE_FILL, icon_color="teal", icon_size=30, on_click=play_item)]), padding=10, radius=12))
+                list_col.controls.append(card(ft.Row([
+                    ft.Icon(ft.Icons.AUDIOTRACK, color="teal"),
+                    ft.Text(name, size=13, expand=True, weight="bold"),
+                    ft.IconButton(icon=ft.Icons.PLAY_CIRCLE_FILL, icon_color="teal", icon_size=28, on_click=play_item, tooltip="تشغيل"),
+                    ft.IconButton(icon=ft.Icons.DOWNLOAD, icon_color="#00695C", icon_size=22, on_click=lambda e, p=path, n=name: export_to_downloads(p, n), tooltip="تصدير"),
+                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, icon_color="red", icon_size=22, on_click=lambda e, p=path, n=name: confirm_delete_file(p, n), tooltip="حذف"),
+                ], spacing=2), padding=10, radius=12))
 
         elif category == "video":
             items = scan_files(VIDEO_EXTS)
             if not items:
-                list_col.controls.append(card(ft.Text("لا توجد فيديوهات محلية.", size=12, color="grey"), padding=12))
+                list_col.controls.append(card(ft.Text("لا توجد فيديوهات محلية. اضغطي 'إضافة ملفات' بالأسفل.", size=12, color="grey"), padding=12))
             for name, path in items:
                 async def open_vid(e, p=path):
                     if not await open_url(page, Path(p).as_uri()):
                         status.value = f"📁 مسار الفيديو: {p}"
                         page.update()
 
-                list_col.controls.append(card(ft.Row([ft.Icon(ft.Icons.VIDEO_FILE, color="#C62828", size=28), ft.Text(name, size=13, expand=True, weight="bold"), ft.Button("تشغيل", icon=ft.Icons.PLAY_ARROW, bgcolor="#C62828", color="white", on_click=open_vid)]), padding=10, radius=12))
+                list_col.controls.append(card(ft.Row([
+                    ft.Icon(ft.Icons.VIDEO_FILE, color="#C62828", size=26),
+                    ft.Text(name, size=13, expand=True, weight="bold"),
+                    ft.Button("تشغيل", icon=ft.Icons.PLAY_ARROW, bgcolor="#C62828", color="white", on_click=open_vid),
+                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, icon_color="red", icon_size=22, on_click=lambda e, p=path, n=name: confirm_delete_file(p, n), tooltip="حذف"),
+                ], spacing=4), padding=10, radius=12))
 
         elif category == "image":
             items = scan_files(IMAGE_EXTS)
             if not items:
-                list_col.controls.append(card(ft.Text("لا توجد صور محلية.", size=12, color="grey"), padding=12))
+                list_col.controls.append(card(ft.Text("لا توجد صور محلية. اضغطي 'إضافة ملفات' بالأسفل.", size=12, color="grey"), padding=12))
             for name, path in items:
-                list_col.controls.append(card(ft.Column([ft.Image(src=path, height=180, border_radius=12), ft.Text(name, size=12, weight="bold", color="#37474F")], spacing=6), padding=10, radius=14))
+                list_col.controls.append(card(ft.Column([
+                    ft.Image(src=path, height=180, border_radius=12),
+                    ft.Row([
+                        ft.Text(name, size=12, weight="bold", color="#37474F", expand=True),
+                        ft.IconButton(icon=ft.Icons.DOWNLOAD, icon_color="#6A1B9A", on_click=lambda e, p=path, n=name: export_to_downloads(p, n), tooltip="تصدير"),
+                        ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, icon_color="red", on_click=lambda e, p=path, n=name: confirm_delete_file(p, n), tooltip="حذف"),
+                    ]),
+                ], spacing=6), padding=10, radius=14))
 
     async def import_files(e):
         exts = AUDIO_EXTS if category == "audio" else (VIDEO_EXTS if category == "video" else IMAGE_EXTS)
@@ -158,7 +209,6 @@ def build_category_section(page: ft.Page, category: str):
         list_col,
     ], spacing=10)
 
-
 def build_library_tab(page: ft.Page):
     content = ft.Container()
     buttons = {}
@@ -168,11 +218,11 @@ def build_library_tab(page: ft.Page):
             active = (k == cat)
             btn.bgcolor = "teal" if active else "#E0F2F1"
             btn.color = "white" if active else "#004D40"
-        content.content = build_ruqyah_section(page) if cat == "ruqyah" else build_category_section(page, cat)
+        content.content = build_category_section(page, cat)
         page.update()
 
-    for k, label in [("ruqyah", "🛡️ الرقية"), ("audio", "🎵 الصوتيات"), ("video", "🎬 الفيديوهات"), ("image", "🖼️ الصور")]:
+    for k, label in [("audio", "🎵 الصوتيات"), ("video", "🎬 الفيديوهات"), ("image", "🖼️ الصور")]:
         buttons[k] = ft.Button(label, on_click=lambda e, c=k: select_cat(c))
 
-    select_cat("ruqyah")
-    return ft.Column([section_header(ft.Icons.LIBRARY_MUSIC, "المكتبة الشاملة", "كل قسم في مكتبة مستقلة"), ft.Row(list(buttons.values()), scroll="adaptive", spacing=6), content], spacing=10)
+    select_cat("audio")
+    return ft.Column([section_header(ft.Icons.LIBRARY_MUSIC, "المكتبة الشاملة", "كل قسم في مكتبة مستقلة مع إمكانية التصدير والحذف"), ft.Row(list(buttons.values()), scroll="adaptive", spacing=8), content], spacing=10)

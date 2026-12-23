@@ -9,8 +9,7 @@ from media_library import build_library_tab
 from ai_doctor import build_ai_and_scanner_view
 from storage import get_data_file_path, load_babies, save_babies
 
-APP_VERSION = "3.3.0"
-
+APP_VERSION = "3.4.0"
 
 def calculate_age_str(birth_str: str) -> str:
     try:
@@ -20,7 +19,6 @@ def calculate_age_str(birth_str: str) -> str:
         return f"{m} شهر و {d} يوم" if m > 0 else f"{days} يوم"
     except Exception:
         return "تاريخ غير محدد"
-
 
 def main(page: ft.Page):
     page.title = "رعاية - مساعد الأم وطبيب الأطفال"
@@ -40,10 +38,27 @@ def main(page: ft.Page):
 
     def open_baby_form(is_edit: bool = False, idx=None):
         t_idx = state["active_index"] if idx is None else idx
-        cur = state["babies"][t_idx] if is_edit else {"name": "", "birth_date": "2026-12-01", "weight": "3.5"}
-        name_in = ft.TextField(label="اسم المولود/ـة", value=cur["name"], border_radius=12)
-        date_in = ft.TextField(label="تاريخ الميلاد (YYYY-MM-DD)", value=cur["birth_date"], border_radius=12)
-        weight_in = ft.TextField(label="الوزن بالكيلوجرام", value=str(cur["weight"]), border_radius=12)
+        cur = state["babies"][t_idx] if is_edit else {"name": "", "birth_date": datetime.now().strftime("%Y-%m-%d"), "weight": "3.5"}
+        name_in = ft.TextField(label="اسم المولود/ـة", value=cur["name"], border=ft.OutlineInputBorder(border_radius=12))
+        date_in = ft.TextField(label="تاريخ الميلاد", value=cur["birth_date"], read_only=True, expand=True, border=ft.OutlineInputBorder(border_radius=12))
+        weight_in = ft.TextField(label="الوزن بالكيلوجرام", value=str(cur["weight"]), border=ft.OutlineInputBorder(border_radius=12))
+
+        def on_date_picked(e):
+            if date_picker.value:
+                date_in.value = date_picker.value.strftime("%Y-%m-%d")
+                page.update()
+
+        date_picker = ft.DatePicker(on_change=on_date_picked)
+        page.overlay.append(date_picker)
+
+        def open_cal(e):
+            date_picker.open = True
+            page.update()
+
+        date_row = ft.Row([
+            date_in,
+            ft.IconButton(icon=ft.Icons.CALENDAR_MONTH, icon_color="teal", icon_size=30, on_click=open_cal, tooltip="اختيار من التقويم"),
+        ])
 
         def save_action(e):
             if not name_in.value.strip():
@@ -59,7 +74,7 @@ def main(page: ft.Page):
 
         page.show_dialog(ft.AlertDialog(
             title=ft.Text("تعديل بيانات المولود/ــة" if is_edit else "إضافة مولود/ــة جديد 👶", weight="bold", color="teal"),
-            content=ft.Column([name_in, date_in, weight_in], tight=True, spacing=12),
+            content=ft.Column([name_in, date_row, weight_in], tight=True, spacing=12),
             actions=[ft.TextButton("إلغاء", on_click=lambda e: page.pop_dialog()), ft.Button("حفظ البيانات", bgcolor="teal", color="white", on_click=save_action)],
         ))
 
@@ -117,6 +132,14 @@ def main(page: ft.Page):
 
     def build_home_tab(baby: dict):
         done = sum(1 for v in VACCINES_LIST if baby.get("vaccines", {}).get(v["id"], False))
+        today_key = datetime.now().strftime("%Y-%m-%d")
+        daily = baby.setdefault("daily_log", {}).setdefault(today_key, {"feeds": 0, "diapers": 0})
+
+        def inc_stat(key: str, delta: int):
+            daily[key] = max(0, daily.get(key, 0) + delta)
+            persist()
+            render_tab(0)
+
         hero = ft.Container(
             gradient=ft.LinearGradient(begin=ft.Alignment.TOP_RIGHT, end=ft.Alignment.BOTTOM_LEFT, colors=["#00695C", "#00897B", "#26A69A"]),
             padding=18, border_radius=22,
@@ -131,15 +154,45 @@ def main(page: ft.Page):
                 ft.ProgressBar(value=done / len(VACCINES_LIST), color="#FFD54F", bgcolor="#33FFFFFF", height=6, border_radius=6),
             ], spacing=8),
         )
+
+        tracker_card = card(
+            ft.Column([
+                section_header(ft.Icons.TRACK_CHANGES, "المتابعة اليومية السريعة", f"سجل اليوم ({today_key})", color="#00695C"),
+                ft.Row([
+                    ft.Container(
+                        expand=True, bgcolor="#E0F2F1", padding=10, border_radius=14,
+                        content=ft.Column([
+                            ft.Text(f"🍼 الرضعات: {daily['feeds']}", weight="bold", size=14, color="#004D40"),
+                            ft.Row([
+                                ft.IconButton(icon=ft.Icons.REMOVE_CIRCLE_OUTLINE, icon_color="red", on_click=lambda e: inc_stat("feeds", -1)),
+                                ft.IconButton(icon=ft.Icons.ADD_CIRCLE, icon_color="teal", on_click=lambda e: inc_stat("feeds", 1)),
+                            ], alignment=ft.MainAxisAlignment.CENTER),
+                        ], horizontal_alignment="center", spacing=2),
+                    ),
+                    ft.Container(
+                        expand=True, bgcolor="#FFF3E0", padding=10, border_radius=14,
+                        content=ft.Column([
+                            ft.Text(f"🧷 الحفاضات: {daily['diapers']}", weight="bold", size=14, color="#E65100"),
+                            ft.Row([
+                                ft.IconButton(icon=ft.Icons.REMOVE_CIRCLE_OUTLINE, icon_color="red", on_click=lambda e: inc_stat("diapers", -1)),
+                                ft.IconButton(icon=ft.Icons.ADD_CIRCLE, icon_color="#E65100", on_click=lambda e: inc_stat("diapers", 1)),
+                            ], alignment=ft.MainAxisAlignment.CENTER),
+                        ], horizontal_alignment="center", spacing=2),
+                    ),
+                ], spacing=10),
+            ], spacing=8),
+            bgcolor="white", border_color="#B2DFDB",
+        )
+
         return ft.Column([
-            build_baby_switcher(), hero,
+            build_baby_switcher(), hero, tracker_card,
             ft.Row([
                 quick_action(ft.Icons.MIC, "تشخيص البكاء", "تحليل صوتي محلي", "#E65100", "#FFF3E0", lambda e: go_to_tab(1, "cry")),
-                quick_action(ft.Icons.AUTO_AWESOME, "المساعد الذكي", "استشارة ومشاركة AI", "#6A1B9A", "#F3E5F5", lambda e: go_to_tab(1, "chat")),
+                quick_action(ft.Icons.AUTO_AWESOME, "المساعد الذكي", "حاسبة النمو ومشاركة AI", "#6A1B9A", "#F3E5F5", lambda e: go_to_tab(1, "chat")),
             ], spacing=12),
             ft.Row([
                 quick_action(ft.Icons.VACCINES, "التطعيمات", "متابعة السجل الطبي", "#C62828", "#FFEBEE", lambda e: go_to_tab(2)),
-                quick_action(ft.Icons.LIBRARY_MUSIC, "المكتبة", "رقية ووسائط مستقلة", "#00695C", "#E0F2F1", lambda e: go_to_tab(3)),
+                quick_action(ft.Icons.LIBRARY_MUSIC, "المكتبة", "صوتيات وفيديو وصور", "#00695C", "#E0F2F1", lambda e: go_to_tab(3)),
             ], spacing=12),
             card(ft.Column([section_header(ft.Icons.LIGHTBULB_OUTLINE, "نصيحة اليوم", color="#EF6C00"), ft.Text(get_daily_tip(), size=13, color="#37474F")], spacing=8), bgcolor="#FFFDF7", border_color="#FFE082"),
             card(ft.Column([section_header(ft.Icons.RESTAURANT_MENU, "تغذية الأم المرضع", color="#2E7D32"), ft.Text(MOTHER_NUTRITION, size=13, color="#37474F")], spacing=8), bgcolor="#F9FBE7", border_color="#C5E1A5"),
@@ -187,7 +240,6 @@ def main(page: ft.Page):
         render_tab(0)
 
     page.run_task(initialize)
-
 
 if __name__ == "__main__":
     ft.run(main, assets_dir="assets" if os.path.isdir("assets") else None)
